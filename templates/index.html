@@ -41,6 +41,13 @@
       </button>
     </header>
 
+    <div x-show="status.config_error" role="alert"
+         class="mb-6 p-4 rounded-xl border border-red-300 bg-red-50 text-red-800 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300 text-sm">
+      <p class="font-semibold">Your saved configuration can't be loaded</p>
+      <pre class="mt-2 whitespace-pre-wrap break-words text-xs" x-text="status.config_error"></pre>
+      <p class="mt-2">The form below shows defaults, not your saved settings. Saving replaces the invalid file, and a copy is kept next to it as <code>config.json.invalid-*</code>.</p>
+    </div>
+
     <div class="flex gap-1 mb-6 border-b border-gray-200 dark:border-gray-800">
       <button @click="tab = 'config'" class="px-4 py-2 text-sm font-medium rounded-t-lg transition"
               :class="tab === 'config' ? 'bg-gray-200 text-gray-900 dark:bg-gray-800 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'">Configuration</button>
@@ -455,6 +462,7 @@
             if (res.ok) {
               this.showToast('Configuration saved', 'success');
               await this.loadConfig();
+              await this.loadStatus();
             } else {
               try {
                 const err = await res.json();
