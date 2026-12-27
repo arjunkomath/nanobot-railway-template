@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import time
 from collections import deque
@@ -23,6 +24,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 
+from nanobot.config.errors import ConfigLoadError
 from nanobot.config.loader import (
     get_config_path,
     load_config,
@@ -226,8 +228,30 @@ def migrate_legacy_config():
         return
     if isinstance(search, dict) and search.get("apiKey") and not search.get("provider"):
         search["provider"] = "brave"
-        path.write_text(json.dumps(raw, indent=2, ensure_ascii=False))
+        try:
+            path.write_text(json.dumps(raw, indent=2, ensure_ascii=False))
+        except OSError as e:
+            print(f"Config migration skipped: {e}")
+            return
         print("Migrated config: tools.web.search.provider set to 'brave'")
+
+
+def try_load_config() -> tuple[Config | None, str | None]:
+    # ConfigLoadError messages never include setting values, so they are safe to
+    # log and return to the UI.
+    try:
+        return load_config(), None
+    except ConfigLoadError as e:
+        return None, str(e)
+
+
+def backup_invalid_config():
+    path = get_config_path()
+    if not path.exists():
+        return
+    backup = path.with_name(f"{path.name}.invalid-{time.strftime('%Y%m%d-%H%M%S')}")
+    shutil.copy2(path, backup)
+    print(f"Invalid config backed up to {backup}")
 
 
 async def homepage(request: Request):
@@ -245,7 +269,9 @@ async def api_config_get(request: Request):
     auth_err = require_auth(request)
     if auth_err:
         return auth_err
-    config = load_config()
+    config, config_error = try_load_config()
+    if config is None:
+        return JSONResponse({"error": config_error}, status_code=422)
     data = config.model_dump(by_alias=True)
     return JSONResponse(mask_secrets(data))
 
@@ -264,8 +290,8 @@ async def api_config_put(request: Request):
         restart = body.pop("_restartGateway", False)
 
         async with config_lock:
-            existing_config = load_config()
-            existing_data = existing_config.model_dump(by_alias=True)
+            existing_config, _ = try_load_config()
+            existing_data = existing_config.model_dump(by_alias=True) if existing_config else {}
 
             merged = merge_secrets(body, existing_data)
 
@@ -279,6 +305,8 @@ async def api_config_put(request: Request):
                             err_msg = err_msg.replace(val, "***")
                 return JSONResponse({"error": f"Validation error: {err_msg}"}, status_code=400)
 
+            if existing_config is None:
+                backup_invalid_config()
             save_config(new_config)
 
         if restart:
@@ -295,7 +323,15 @@ async def api_status(request: Request):
     if auth_err:
         return auth_err
 
-    config = load_config()
+    config, config_error = try_load_config()
+    if config is None:
+        return JSONResponse({
+            "gateway": gateway.get_status(),
+            "config_error": config_error,
+            "providers": {},
+            "channels": {},
+            "cron": {"count": 0, "jobs": []},
+        })
     data = config.model_dump()
 
     providers = {}
@@ -311,6 +347,7 @@ async def api_status(request: Request):
 
     return JSONResponse({
         "gateway": gateway.get_status(),
+        "config_error": None,
         "providers": providers,
         "channels": channels,
         "cron": {"count": len(cron_jobs), "jobs": cron_jobs},
@@ -351,8 +388,14 @@ async def api_gateway_restart(request: Request):
 @asynccontextmanager
 async def lifespan(app):
     migrate_legacy_config()
-    config = load_config()
-    if config.get_api_key():
+    # Exiting on a bad config would crash-loop the container and take down the UI
+    # needed to repair it, so stay up and report the problem instead.
+    config, config_error = try_load_config()
+    if config is None:
+        print(config_error, flush=True)
+        gateway.state = "error"
+        gateway.logs.extend(config_error.splitlines())
+    elif config.get_api_key():
         asyncio.create_task(gateway.start())
     try:
         yield

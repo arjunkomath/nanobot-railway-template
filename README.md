@@ -79,6 +79,20 @@ Configurable from the UI: Telegram, WhatsApp, Feishu/Lark. Their dependencies ar
 
 **WhatsApp pairing:** enable the channel and save, then open **Status → Recent Logs** and scan the QR code with WhatsApp → Linked Devices. The session is stored on the `/data` volume, so you only pair once.
 
+## Recovering from an invalid config
+
+If `config.json` can't be loaded, the web UI stays up and shows the error. Saving from the UI writes a new config and keeps the invalid one as `/data/.nanobot/config.json.invalid-<timestamp>`.
+
+## Updating dependencies
+
+`requirements.txt` is a generated lockfile. Edit `requirements.in`, then run:
+
+```bash
+uv pip compile requirements.in --universal --python-version 3.12 -o requirements.txt
+```
+
+Add `--upgrade` to also move the pinned versions forward.
+
 ## Upgrading from nanobot 0.1.x
 
 Existing configs on the volume are migrated automatically on startup:
